@@ -1,0 +1,65 @@
+name: Publish audited Pages artifact
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Verify the audited archive and public data before publishing
+        shell: python
+        run: |
+          from pathlib import Path, PurePosixPath
+          import hashlib, json, zipfile
+          archive = Path('yeobaek-pages-c4c2000.zip')
+          expected = 'f06fa61100de66e05ab91ea06be7e11009e711bb9e034f0f43581c70232063ed'
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected, 'Archive hash differs from audited release'
+          root = Path('_site').resolve()
+          with zipfile.ZipFile(archive) as bundle:
+              assert len(bundle.infolist()) == 296, 'Unexpected file count'
+              assert sum(item.file_size for item in bundle.infolist()) == 29476655, 'Unexpected unpacked size'
+              for item in bundle.infolist():
+                  name = item.filename
+                  parts = PurePosixPath(name)
+                  assert not parts.is_absolute() and '..' not in parts.parts and '\\' not in name
+                  assert (root / name).resolve().is_relative_to(root)
+                  assert not (item.external_attr >> 16) & 0o170000 == 0o120000, 'Symlink in archive'
+                  assert name in {'index.html', 'favicon.svg'} or name.startswith('assets/') or name.startswith('pages-data/')
+              bundle.extractall(root)
+          manifest = json.loads((root / 'pages-data/manifest.json').read_text())
+          assert manifest['personal_history_included'] is False
+          assert manifest['school_collection_enabled'] is False
+          assert manifest['shared_writes_enabled'] is False
+          assert manifest['course_count'] == 8934
+          for name, metadata in manifest['assets'].items():
+              path = root / 'pages-data' / name
+              assert path.resolve().is_relative_to(root / 'pages-data')
+              data = path.read_bytes()
+              assert len(data) == metadata['bytes'], name
+              assert hashlib.sha256(data).hexdigest() == metadata['sha256'], name
+          print('Verified 296 static files, 265 data assets and 8,934 public courses.')
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1
